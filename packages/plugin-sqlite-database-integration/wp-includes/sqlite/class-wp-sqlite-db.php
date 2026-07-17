@@ -181,6 +181,21 @@ class WP_SQLite_DB extends wpdb {
 			return false;
 		}
 
+		try {
+			if ( $this->dbh->inTransaction() ) {
+				$this->dbh->rollBack();
+			}
+		} catch ( Throwable $e ) {
+			return false;
+		}
+
+		if (
+			isset( $GLOBALS['@pdo'] )
+			&& $GLOBALS['@pdo'] === $this->dbh->get_connection()->get_pdo()
+		) {
+			unset( $GLOBALS['@pdo'] );
+		}
+
 		$this->dbh           = null;
 		$this->ready         = false;
 		$this->has_connected = false;
@@ -357,12 +372,14 @@ class WP_SQLite_DB extends wpdb {
 	 * @see wpdb::db_connect()
 	 *
 	 * @param bool $allow_bail Not used.
-	 * @return void
+	 * @return bool True on a successful connection, false on failure.
 	 */
 	public function db_connect( $allow_bail = true ) {
 		if ( $this->dbh ) {
-			return;
+			return $this->ready;
 		}
+
+		$this->last_error = '';
 		$this->init_charset();
 
 		$pdo = null;
@@ -406,7 +423,7 @@ class WP_SQLite_DB extends wpdb {
 			if ( null !== $pdo ) {
 				$options['pdo'] = $pdo;
 			}
-			$this->dbh = new WP_MySQL_On_SQLite(
+			$dbh = new WP_MySQL_On_SQLite(
 				sprintf(
 					'mysql-on-sqlite:path=%s;dbname=%s',
 					str_replace( ';', ';;', FQDB ),
@@ -416,27 +433,35 @@ class WP_SQLite_DB extends wpdb {
 				null,
 				$options
 			);
-			$this->dbh->setAttribute( PDO::ATTR_STRINGIFY_FETCHES, true ); // phpcs:ignore WordPress.DB.RestrictedClasses.mysql__PDO
-			$GLOBALS['@pdo'] = $this->dbh->get_connection()->get_pdo();
+			$dbh->setAttribute( PDO::ATTR_STRINGIFY_FETCHES, true ); // phpcs:ignore WordPress.DB.RestrictedClasses.mysql__PDO
+			$pdo             = $dbh->get_connection()->get_pdo();
+			$this->dbh       = $dbh;
+			$GLOBALS['@pdo'] = $pdo;
 		} catch ( Throwable $e ) {
 			$this->last_error = $this->format_error_message( $e );
 		}
 		if ( $this->last_error ) {
 			return false;
 		}
-		$this->ready = true;
+		$this->ready         = true;
+		$this->has_connected = true;
 		$this->set_sql_mode();
+		return true;
 	}
 
 	/**
-	 * Method to dummy out wpdb::check_connection()
+	 * Checks that the database connection is available.
 	 *
 	 * @param bool $allow_bail Not used.
 	 *
-	 * @return bool
+	 * @return bool True when the connection is available, false otherwise.
 	 */
 	public function check_connection( $allow_bail = true ) {
-		return true;
+		if ( $this->dbh ) {
+			return true;
+		}
+
+		return $this->db_connect( $allow_bail );
 	}
 
 	/**
@@ -486,7 +511,7 @@ class WP_SQLite_DB extends wpdb {
 			$this->hide_errors();
 		}
 
-		if ( ! $this->ready ) {
+		if ( ! $this->ready && ! $this->check_connection() ) {
 			return false;
 		}
 
