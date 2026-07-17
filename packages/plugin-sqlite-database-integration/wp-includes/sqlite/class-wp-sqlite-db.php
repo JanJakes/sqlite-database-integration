@@ -547,32 +547,19 @@ class WP_SQLite_DB extends wpdb {
 		$last_query_count = count( $this->queries ?? array() );
 
 		/*
-		 * Strip invalid UTF-8 characters from non-ASCII queries.
+		 * Reject queries containing invalid UTF-8 byte sequences.
 		 *
-		 * SQLite stores all text as UTF-8, so we simply ensure the query
-		 * contains only valid UTF-8 sequences rather than using the parent's
-		 * MySQL-specific charset detection pipeline.
+		 * SQLite does not reject malformed UTF-8, so validate queries locally
+		 * instead of relying on the database server as a backstop.
 		 */
-		if ( $this->check_current_query && ! $this->check_ascii( $query ) ) {
-			if ( function_exists( 'mb_convert_encoding' ) ) {
-				$stripped_query = mb_convert_encoding( $query, 'UTF-8', 'UTF-8' );
-			} else {
-				$stripped_query = htmlspecialchars_decode(
-					htmlspecialchars( $query, ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8' ),
-					ENT_NOQUOTES
-				);
-			}
+		if ( $this->check_current_query && ! $this->check_utf8( $query ) ) {
+			$this->insert_id = 0;
 
-			if ( $stripped_query !== $query ) {
-				$this->insert_id  = 0;
-				$this->last_query = $query;
+			wp_load_translations_early();
 
-				wp_load_translations_early();
+			$this->last_error = __( 'WordPress database error: Could not perform query because it contains invalid data.' );
 
-				$this->last_error = __( 'WordPress database error: Could not perform query because it contains invalid data.' );
-
-				return false;
-			}
+			return false;
 		}
 		$this->check_current_query = true;
 
@@ -672,6 +659,52 @@ class WP_SQLite_DB extends wpdb {
 				array()
 			);
 		}
+	}
+
+	/**
+	 * Checks whether a query is safe to run without invalid text checking.
+	 *
+	 * This overrides wpdb::check_safe_collation() to preserve the parent's
+	 * collation checks while ensuring malformed UTF-8 is never considered safe.
+	 *
+	 * @see wpdb::check_safe_collation()
+	 *
+	 * @param string $query The query to check.
+	 * @return bool True when the query uses a safe collation and contains valid UTF-8,
+	 *              false otherwise.
+	 */
+	protected function check_safe_collation( $query ) {
+		return parent::check_safe_collation( $query ) && $this->check_utf8( $query );
+	}
+
+	/**
+	 * Checks whether a string is valid UTF-8.
+	 *
+	 * ASCII-only strings pass as well, since ASCII is a subset of UTF-8.
+	 *
+	 * @param string $input The string to check.
+	 * @return bool True when the string is valid UTF-8, false otherwise.
+	 */
+	private function check_utf8( $input ) {
+		if ( function_exists( 'mb_check_encoding' ) ) {
+			return mb_check_encoding( $input, 'UTF-8' );
+		}
+
+		// Check once whether the PCRE library was compiled with UTF-8 support.
+		static $pcre_utf8 = null;
+		if ( null === $pcre_utf8 ) {
+			// phpcs:ignore WordPress.PHP.NoSilencedErrors.Discouraged
+			$pcre_utf8 = 1 === @preg_match( '//u', '' );
+		}
+
+		// With no way to validate, let the input pass. This mirrors the
+		// behavior of wp_check_invalid_utf8().
+		if ( ! $pcre_utf8 ) {
+			return true;
+		}
+
+		// The "u" modifier fails the match when the subject is not valid UTF-8.
+		return 1 === preg_match( '//u', $input );
 	}
 
 	/**
