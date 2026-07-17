@@ -221,6 +221,10 @@ class WP_SQLite_DB extends wpdb {
 	 * }
 	 */
 	public function determine_charset( $charset, $collate ) {
+		if ( ! $this->dbh ) {
+			return compact( 'charset', 'collate' );
+		}
+
 		if ( 'utf8' === $charset ) {
 			$charset = 'utf8mb4';
 		}
@@ -380,7 +384,6 @@ class WP_SQLite_DB extends wpdb {
 		}
 
 		$this->last_error = '';
-		$this->init_charset();
 
 		$pdo = null;
 		if ( isset( $GLOBALS['@pdo'] ) ) {
@@ -443,8 +446,14 @@ class WP_SQLite_DB extends wpdb {
 		if ( $this->last_error ) {
 			return false;
 		}
-		$this->ready         = true;
+		if ( ! $this->has_connected ) {
+			$this->init_charset();
+		}
+
 		$this->has_connected = true;
+		$this->set_charset( $this->dbh );
+
+		$this->ready = true;
 		$this->set_sql_mode();
 		return true;
 	}
